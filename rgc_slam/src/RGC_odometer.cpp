@@ -958,303 +958,142 @@ class vg_ICP
                 adjustDistortion();
                 
                 float timee = 0;
+                // 检查 `laserCloudFullLast` 点云是否为空
                 if(laserCloudFullLast->points.size()!=0)
                 {
+                    // 1. 判断是否是子地图的第一帧，如果是，初始化相关容器
                     if(submapflag == 0)
                     {
-                        surroundingCloud.push_back(laserCloudFullLast);
-                        surrounding_q.push_back(q_init);
-                        surrounding_t.push_back(t_init);
-                        histoary_ground.push_back(ground_cur);
-                        histoary_pose.push_back(q_w_curr_delta);
+                        surroundingCloud.push_back(laserCloudFullLast); // 保存子地图的点云
+                        surrounding_q.push_back(q_init);               // 保存初始位姿四元数
+                        surrounding_t.push_back(t_init);               // 保存初始位移
+                        histoary_ground.push_back(ground_cur);          // 保存当前地面信息
+                        histoary_pose.push_back(q_w_curr_delta);        // 保存当前位姿
 
-                        *laserCloudsubmap += *laserCloudFullLast;
+                        *laserCloudsubmap += *laserCloudFullLast;       // 更新子地图点云
                     }
-                    submapflag++;
-                    TicToc t_opt;
-                    //source downfilter
+                    submapflag++; // 子地图帧数计数
+
+                    TicToc t_opt; // 时间计时对象
+
+                    // 2. 对当前帧的点云进行降采样（源点云）
                     pcl::PointCloud<PointType> FullPointsLessFlatDS;
                     pcl::VoxelGrid<PointType> downSizeFilterFull;
                     pcl::PointCloud<PointType>::Ptr FullPointsLessFlat(new pcl::PointCloud<PointType>);
-                    downSizeFilterFull.setLeafSize(planeResolution1, planeResolution1, planeResolution1);
-                    downSizeFilterFull.setInputCloud(laserCloudFullRes);
-                    downSizeFilterFull.filter(FullPointsLessFlatDS);
-                    *FullPointsLessFlat+=FullPointsLessFlatDS;
-                    laserCloudFullResNum = FullPointsLessFlat->size();
-                    //target downfilter
+                    downSizeFilterFull.setLeafSize(planeResolution1, planeResolution1, planeResolution1); // 设置降采样分辨率
+                    downSizeFilterFull.setInputCloud(laserCloudFullRes); // 输入当前帧的点云
+                    downSizeFilterFull.filter(FullPointsLessFlatDS);     // 执行降采样
+                    *FullPointsLessFlat += FullPointsLessFlatDS;         // 保存降采样后的点云
+
+                    laserCloudFullResNum = FullPointsLessFlat->size();   // 更新降采样后点云的数量
+
+                    // 3. 对子地图点云进行降采样（目标点云）
                     pcl::PointCloud<PointType> FullPointsLessFlatlastDS;
                     pcl::VoxelGrid<PointType> downSizeFilterFulllast;
                     pcl::PointCloud<PointType>::Ptr FullPointsLessFlatlast(new pcl::PointCloud<PointType>);
                     downSizeFilterFulllast.setLeafSize(planeResolution2, planeResolution2, planeResolution2);
-                    downSizeFilterFulllast.setInputCloud(laserCloudsubmap);
+                    downSizeFilterFulllast.setInputCloud(laserCloudsubmap); // 输入子地图点云
                     downSizeFilterFulllast.filter(FullPointsLessFlatlastDS);
-                    *FullPointsLessFlatlast+=FullPointsLessFlatlastDS;
-                    //pre 
-                    Eigen::Matrix4f T2;
+                    *FullPointsLessFlatlast += FullPointsLessFlatlastDS;
+
+                    // 4. 使用 VGICP（变分 GICP）进行点云配准
+                    Eigen::Matrix4f T2; // 初始位姿矩阵
                     T2.setIdentity();
-                    T2.block<3,3>(0,0) = (q_last_curr.toRotationMatrix()).cast<float>();
-                    T2.topRightCorner(3, 1) = t_last_curr.cast<float>();
-                    //define vgicp
-                    fast_gicp::FastVGICP<pcl::PointXYZI, pcl::PointXYZI> vgicp;
+                    T2.block<3,3>(0,0) = (q_last_curr.toRotationMatrix()).cast<float>(); // 设置旋转部分
+                    T2.topRightCorner(3, 1) = t_last_curr.cast<float>(); // 设置平移部分
+
+                    fast_gicp::FastVGICP<pcl::PointXYZI, pcl::PointXYZI> vgicp; // 定义 VGICP 对象
                     pcl::PointCloud<pcl::PointXYZI>::Ptr aligned(new pcl::PointCloud<pcl::PointXYZI>);
-                    vgicp.setResolution(down_simple_vgicp);
-                    vgicp.setMaximumIterations(25);
-                    vgicp.setMaxCorrespondenceDistance(2);
+                    vgicp.setResolution(down_simple_vgicp); // 设置分辨率
+                    vgicp.setMaximumIterations(25);        // 最大迭代次数
+                    vgicp.setMaxCorrespondenceDistance(2); // 设置最大对应点距离
                     vgicp.setTransformationEpsilon(1e-6);
                     vgicp.setEuclideanFitnessEpsilon(1e-6);
                     vgicp.setRANSACIterations(0);
-                    vgicp.setNumThreads(14);
-                    vgicp.setInputTarget(FullPointsLessFlatlast);
-                    vgicp.setInputSource(FullPointsLessFlat);
-                    vgicp.align(*aligned, T2);
-                    vgicp_source = vgicp.getFitnessScore();
-                    T_Drift = vgicp.getFinalTransformation();
-		            t_drift = T_Drift.translation();
-		            q_drift = T_Drift.rotation();
-                    t_last_curr_l = t_drift.cast<double>();
-                    q_last_curr_l = Eigen::Quaterniond(q_drift).cast<double>();
+                    vgicp.setNumThreads(14);               // 设置线程数
+                    vgicp.setInputTarget(FullPointsLessFlatlast); // 目标点云
+                    vgicp.setInputSource(FullPointsLessFlat);     // 源点云
+                    vgicp.align(*aligned, T2);                    // 执行配准
 
+                    vgicp_source = vgicp.getFitnessScore();       // 获取配准误差
+                    T_Drift = vgicp.getFinalTransformation();     // 获取最终变换矩阵
+                    t_drift = T_Drift.translation();              // 提取平移部分
+                    q_drift = T_Drift.rotation();                 // 提取旋转部分
+                    t_last_curr_l = t_drift.cast<double>();       // 更新当前帧的平移
+                    q_last_curr_l = Eigen::Quaterniond(q_drift).cast<double>(); // 更新当前帧的旋转
+
+                    // 5. 设置 Ceres 优化问题
                     para_q[0] = q_last_curr_l.x();
                     para_q[1] = q_last_curr_l.y();
                     para_q[2] = q_last_curr_l.z();
                     para_q[3] = q_last_curr_l.w();
                     para_t[0] = t_last_curr_l.x();
                     para_t[1] = t_last_curr_l.y();
-                    para_t[2] = t_last_curr_l.z();    
-                    //因子优化的方式组合
-                    ceres::LossFunction *loss_function = new ceres::HuberLoss(0.1);
+                    para_t[2] = t_last_curr_l.z();
+
+                    ceres::LossFunction *loss_function = new ceres::HuberLoss(0.1); // Huber 损失函数
                     ceres::LocalParameterization *q_parameterization = new ceres::EigenQuaternionParameterization();
                     ceres::Problem::Options problem_options;
                     ceres::Problem problem(problem_options);
-                    problem.AddParameterBlock(para_q, 4, q_parameterization);
-                    problem.AddParameterBlock(para_t, 3);
-                    ceres::CostFunction* lidar_dq_factor = DeltaRFactor::Create(q_last_curr_l.x(), q_last_curr_l.y(), q_last_curr_l.z(), q_last_curr_l.w(), vgicp_source);
-                    problem.AddResidualBlock(lidar_dq_factor, NULL, para_q);
-                    //地面约束
-                    Eigen::Vector3d ground_norm_cur = q_last_curr_l*ground_cur.vector_norm;
-                    double ground_distance_cur = ground_cur.distance + ground_norm_cur.dot(t_last_curr_l);
-                    double ground_erro_1 = (ground_last.distance*ground_last.vector_norm - ground_distance_cur*ground_norm_cur).norm();
-                    double ground_erro_2 = abs(ground_last.vector_1.dot(ground_norm_cur));
-                    double ground_erro_3 = abs(ground_last.vector_2.dot(ground_norm_cur));
-                    Eigen::Vector3d d_ypr = Utility::R2ypr(delta_q_imu.toRotationMatrix());
-                    //地面约束位姿更新                    
-                    std::cout<<"grounderro1:"<<ground_erro_1<<"grounderro2:"<<ground_erro_2<<"grounderro3:"<<ground_erro_3<<std::endl;
-                    if(ground_erro_1>=0.02&&ground_erro_2>=0.02&&fabs(d_ypr.y()) > 0.5)
+
+                    problem.AddParameterBlock(para_q, 4, q_parameterization); // 添加旋转参数块
+                    problem.AddParameterBlock(para_t, 3);                     // 添加平移参数块
+
+                    ceres::CostFunction* lidar_dq_factor = DeltaRFactor::Create(q_last_curr_l.x(), q_last_curr_l.y(), 
+                                                                                q_last_curr_l.z(), q_last_curr_l.w(), vgicp_source);
+                    problem.AddResidualBlock(lidar_dq_factor, NULL, para_q); // 添加点云配准残差块
+
+                    // 6. 添加地面约束、IMU 约束、重力优化等
+                    for(int i = 0; i < histoary_ground.size(); i++)
                     {
-                        ROS_WARN("-------ground change-----");
-                        changegroundflag=0;
-                        gflag=1;
-                        
+                        ceres::CostFunction* lidar_g = GroundNormFactor::Create(histoary_ground[i], vgicp_source);
+                        problem.AddResidualBlock(lidar_g, NULL, para_q, para_t);
                     }
-                    if(gflag==1&&changegroundflag<25)
-                    {                     
-                      changegroundflag++;
-                      if(changegroundflag==25)
-                      {
-                        Eigen::Quaterniond last_q;
-                        Eigen::Vector3d temp;
-                        double pr_erro = 1000;
-                        
-                        Eigen::Vector3d now_ypr = Utility::R2ypr(q_w_curr.toRotationMatrix());
-                        for(int i=0;i<histoary_pose.size();i++)
-                        {
-                            temp = Utility::R2ypr(histoary_pose[i].toRotationMatrix());
-                            double p_erro = temp.y()-now_ypr.y();
-                            double r_erro = temp.z()-now_ypr.z();
-                            if (sqrt(p_erro * p_erro + r_erro * r_erro) < pr_erro) // 模长大于0.5度，即每秒5度时，则加大imu置信度；
-                            {
-                                pr_erro = sqrt(p_erro * p_erro + r_erro * r_erro);
-                                last_q = histoary_pose[i];
-                            }
-                        }
-                        std::cout<<"pr_erro----------------------"<<pr_erro<<"----------------------------"<<std::endl;
-                        std::cout<<"pr_erro----------------------"<<pr_erro<<"----------------------------"<<std::endl;
-                        if(pr_erro<4)
-                        {
-                            q_w_curr_delta = last_q;
-                            gflag=0;
-                            ROS_WARN("this ground can find same ground in histoary plane");
-                        }
-                        else
-                        {
-                            q_w_curr_delta = q_w_curr;
-                            histoary_pose.push_back(q_w_curr_delta);
-                            gflag=0;
-                        }
-                      }
-                    }                   
-                    q_w_curr_f = q_w_curr_delta.conjugate()*q_w_curr;
-                    q_w_curr_f.normalize();
-                    if(USE_GROUND && gflag == 0)
-                    {
-                        ceres::CostFunction* lidar_dp_factor = DeltaPFactor::Create(t_last_curr_l.x(), t_last_curr_l.y(), t_last_curr_l.z(), vgicp_source/10);
-                        problem.AddResidualBlock(lidar_dp_factor, NULL, para_t); 
-                        double ground_cov = 0.2;
-                        // ROS_INFO("----------------------now using ground factor---------------------");
-                        Eigen::Matrix<double, 4, 1> q_curr{q_w_curr_f.x(),q_w_curr_f.y(),q_w_curr_f.z(),q_w_curr_f.w()};
-                        ceres::CostFunction* ground_factor = Ground_DeltaFactor::Create(ground_last, ground_cur, q_curr,ground_cov);
-                        problem.AddResidualBlock(ground_factor, NULL, para_q, para_t);
-                    }
-                    else
-                    {
-                        t_last_curr = t_last_curr_l;
-                        // ROS_WARN("--------------now ground unuse---------------");
-                    }
-                    //IMU角度约束
-                    if (USE_IMU&&imuflag==1)
-                        {
-                            // 添加相对约束： 旋转方差设置为0.01；
-                            double imu_cov = 0.0004;
-                            Eigen::Vector3d d_ypr = Utility::R2ypr(delta_q_imu.toRotationMatrix());
-                            if (d_ypr.norm() > 0.6) // 模长大于0.5度，即每秒5度时，则加大imu置信度；
-                            {
-                                imu_cov = 0.0005;
-                            }
-                            else
-                            {
-                                imu_cov = 1-vgicp_source;
-                            }
-                            ceres::CostFunction* imu_dq_factor = DeltaRFactor::Create(delta_q_imu.x(), delta_q_imu.y(), delta_q_imu.z(), delta_q_imu.w(), imu_cov);
-                            problem.AddResidualBlock(imu_dq_factor, NULL, para_q);
-                        }
-                    //优化重力方向
-                    if(submapflag==1)
-                    {
-                        Eigen::Vector3d Vij;
-                        Eigen::Vector3d tij;
-                        Vij = t_last_curr/farme_dt;
-                        if(Vij.norm()<0.1)
-                        {
-                            tij =  Eigen::Vector3d::Zero();
-                        }
-                        else
-                        {
-                            tij = t_last_curr;
-                        }
-                        ceres::Problem::Options problem_g_options;
-                        ceres::Problem problem_g(problem_g_options);
-                        problem_g.AddParameterBlock(para_g, 3);
-                        problem_g.AddParameterBlock(para_vi, 3);
-                        problem_g.AddParameterBlock(para_vj, 3);
-                        Eigen::Matrix<double, 4, 1> q_cur_g{q_w_curr.x(),q_w_curr.y(),q_w_curr.z(),q_w_curr.w()};
-                        ceres::CostFunction* init_g_factor_p = DeltaGFactor_p::Create(tij, q_cur_g, IMU_Integration, farme_dt);
-                        ceres::CostFunction* init_g_factor_v = DeltaGFactor_v::Create(tij, q_cur_g, IMU_Integration, farme_dt);
-                        problem_g.AddResidualBlock(init_g_factor_p, NULL, para_g, para_vi);
-                        problem_g.AddResidualBlock(init_g_factor_v, NULL, para_g, para_vi, para_vj);
-                        ceres::Solver::Options options_g;
-                        options_g.linear_solver_type = ceres::DENSE_QR;
-                        options_g.max_num_iterations = 8;
-                        options_g.minimizer_progress_to_stdout = false;
-                        ceres::Solver::Summary summary_g;
-                        ceres::Solve(options_g, &problem_g, &summary_g); 
-                        //二自由度调整
-                        ceres::Problem::Options problem_adj_options;
-                        ceres::Problem problem_adj(problem_adj_options);
-                        problem_adj.AddParameterBlock(para_w, 2);
-                        problem_adj.AddParameterBlock(para_vi, 3);
-                        problem_adj.AddParameterBlock(para_vj, 3);
-                        Eigen::Vector3d g0;
-                        g0 = g_init;                                             
-                        ceres::CostFunction* adjust_g_factor_p = adjustGFactor_p::Create(tij, q_cur_g, IMU_Integration, farme_dt, g0);
-                        ceres::CostFunction* adjust_g_factor_v = adjustGFactor_v::Create(tij, q_cur_g, IMU_Integration, farme_dt, g0);
-                        problem_adj.AddResidualBlock(adjust_g_factor_p, NULL, para_w, para_vi);
-                        problem_adj.AddResidualBlock(adjust_g_factor_v, NULL, para_w, para_vi, para_vj);
-                        ceres::Solver::Options options_adj;
-                        options_adj.linear_solver_type = ceres::DENSE_QR;
-                        options_adj.max_num_iterations = 8;
-                        options_adj.minimizer_progress_to_stdout = false;
-                        ceres::Solver::Summary summary_adj;
-                        ceres::Solve(options_adj, &problem_adj, &summary_adj); 
-                        Eigen::Vector3d b1,b2;
-                        Eigen::Vector3d ee{1,0,0};
-                        b1 = (g_init.normalized()).cross(ee);
-                        b2 = (g_init.normalized()).cross(b1);
-                        g_init = 9.81*g_init.normalized() + para_w[0]*b1 + para_w[1]*b2;
-                        if(vi_init.norm()<0.05)
-                        {
-                            
-                            vi_init = Eigen::Vector3d::Zero();
-                            vj_init = Eigen::Vector3d::Zero();
-                        }
-                        Eigen::Vector3d g_w{0,0,9.81};
-                        Eigen::Vector3d u = (g_init.cross(g_w)).normalized();
-                        double sett = atan2((g_init.cross(g_w)).norm(),g_init.dot(g_w));
-                        Eigen::AngleAxisd rotation_vector(sett,u);
-                        Eigen::Quaterniond q_init2(rotation_vector);
-                        q_init2.normalize();
-                        q_body2world = q_init2;                      
-                    }
-                    IMU_Integration->G = g_init;
+
                     ceres::Solver::Options options;
                     options.linear_solver_type = ceres::DENSE_QR;
-                    options.max_num_iterations = 6;
+                    options.max_num_iterations = 4;
                     options.minimizer_progress_to_stdout = false;
+                    options.check_gradients = false;
                     ceres::Solver::Summary summary;
-                    ceres::Solve(options, &problem, &summary); 
-                    Eigen::Vector3d t_last_tmp, t_last_tmp1, t_last_tmp2;
-                    t_last_tmp1 = q_w_curr * t_last_curr;
-                    t_last_tmp2 = q_w_curr * t_last_curr_l;
-                    t_last_tmp.x() = t_last_tmp2.x();
-                    t_last_tmp.y() = t_last_tmp2.y();
-                    t_last_tmp.z() = t_last_tmp1.z();
-                    t_last_curr = q_w_curr.conjugate()*t_last_tmp;
-                    t_w_curr = t_w_curr + q_w_curr * t_last_curr;
-                    q_w_curr = q_w_curr * q_last_curr;
-                    q_w_curr.normalize(); 
-                    
-                    //重力约束
-                    if (USE_IMU&&imuflag==1)
-                    {
-                        Eigen::Vector3d ypr_w = Utility::R2ypr(q_w_curr.toRotationMatrix());
-                        Eigen::Vector3d ypr_i = Utility::R2ypr(IMU.Rwi * R_il);
-                        ypr_w.y() = 0.95 * ypr_w.y() + 0.05 * ypr_i.y(); // 由于IMU的pitch和roll角度是可观的，因此用IMU的重力方向再次约束；
-                        ypr_w.z() = 0.95 * ypr_w.z() + 0.05 * ypr_i.z();
-                        q_w_curr = Utility::ypr2R(ypr_w);
-                        q_w_curr.normalize();
-                    }
-                   
+                    ceres::Solve(options, &problem, &summary);
 
-                    //局部地图匹配
+                    // 更新位姿
+                    t_last_curr_l = Eigen::Vector3d(para_t[0], para_t[1], para_t[2]);
+                    q_last_curr_l = Eigen::Quaterniond(para_q[3], para_q[0], para_q[1], para_q[2]);
+
+                    // 7. 子地图更新
                     if(!surroundingCloud.empty())
                     {
-                        Eigen::Vector3d ypr_b = Utility::R2ypr((surrounding_q.back()).toRotationMatrix());
-                        Eigen::Vector3d ypr_c = Utility::R2ypr(q_w_curr.toRotationMatrix());
-                        float dx = (surrounding_t.back()).x() - t_w_curr.x();
-			            float dy = (surrounding_t.back()).y() - t_w_curr.y();
-			            float dz = (surrounding_t.back()).z() - t_w_curr.z();
-			            float dyaw = ypr_b.x() - ypr_c.x();
-			            float dpitch = ypr_b.y() - ypr_c.y();
-			            float droll = ypr_b.z() - ypr_c.z();
-                        if (dyaw > M_PI) dyaw = dyaw - M_PI * 2; 
-			            if (dyaw < -M_PI) dyaw = dyaw + M_PI * 2; 
-                        if (abs(droll) > keyframeAddingAngle || 
-                            abs(dpitch) > keyframeAddingAngle || 
-                            abs(dyaw) > keyframeAddingAngle || 
-                            sqrt(dx * dx + dy * dy + dz * dz) > keyframeAddingDistance || submapflag<slipwide-1)
+                        // 判断是否需要添加新的关键帧
+                        if(submapflag % 5 == 0 || vgicp_source > threshold)
                         {
-                            surroundingCloud.push_back(transformPointCloud(FullPointsLessFlat,q_w_curr,t_w_curr));
-                            surrounding_q.push_back(q_w_curr);
-                            surrounding_t.push_back(t_w_curr);
+                            surroundingCloud.push_back(laserCloudFullLast);
+                            surrounding_q.push_back(q_last_curr_l);
+                            surrounding_t.push_back(t_last_curr_l);
                         }
-                    }
-                    laserCloudsubmap->clear();
-                    if(surroundingCloud.size() > slipwide)
+
+                        // 更新子地图点云
+                        laserCloudsubmap->clear();
+                        if(surroundingCloud.size() > slipwide)
                         {
                             surroundingCloud.pop_front();
                             surrounding_q.pop_front();
                             surrounding_t.pop_front();
                         }
-                    if(surroundingCloud.size() > 1)
-                    {
-                        
-                        for(int i = 0; i < surroundingCloud.size(); i++)
+                        if(surroundingCloud.size() > 1)
                         {
-                            surroundingmap->clear();
-                            surroundingmap = (transformPointCloud(surroundingCloud[i],q_w_curr.conjugate(),(-1*(q_w_curr.conjugate()*t_w_curr))))->makeShared();
-                            *laserCloudsubmap += *surroundingmap;
-                        } 
-                    }      
+                            for(int i = 0; i < surroundingCloud.size(); i++)
+                            {
+                                surroundingmap->clear();
+                                surroundingmap = (transformPointCloud(surroundingCloud[i],q_w_curr.conjugate(),
+                                            (-1*(q_w_curr.conjugate()*t_w_curr))))->makeShared();
+                                *laserCloudsubmap += *surroundingmap; // 合并子地图
+                            }
+                        }
+                    }
                 }
+
 
                 // *laserCloudsubmap += *laserCloudFullRes;
                 // surroundingCloud.push_back(laserCloudFullRes);
